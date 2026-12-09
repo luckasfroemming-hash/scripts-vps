@@ -100,7 +100,9 @@ montar_pacote() { # define ARQ com o caminho do arquivo .gpg criado
     [ -f "$f" ] && arqs+=("$(basename "$f")")
   done
   # os dados entram no pacote sempre com o nome "data", venham de onde vierem
+  # a pasta img (fotos, ~1 GB) nao entra no backup diario criptografado: tem copia propria (modo "imagens")
   tar -czf "$WORK/cfw.tar.gz" -C "$APP" "${arqs[@]}" \
+      --exclude "$(basename "$DADOS")/img" \
       --transform "s,^$(basename "$DADOS"),data," \
       -C "$(dirname "$DADOS")" "$(basename "$DADOS")"
   mkdir -p "$LOCAL"; chmod 700 "$LOCAL"
@@ -109,8 +111,10 @@ montar_pacote() { # define ARQ com o caminho do arquivo .gpg criado
       --symmetric --cipher-algo AES256 -o "$saida" "$WORK/cfw.tar.gz"
   chmod 600 "$saida"
   # confere que abre e que tem o .env dentro
-  gpg --batch --quiet --pinentry-mode loopback --passphrase-file "$CHAVE" -d "$saida" 2>/dev/null \
-    | tar -tzf - | grep -qx '\./\.env\|\.env' || falha "O backup criado nao abriu direito. Nao enviei nada."
+  local lista
+  lista="$(gpg --batch --quiet --pinentry-mode loopback --passphrase-file "$CHAVE" -d "$saida" 2>/dev/null | tar -tzf - 2>/dev/null || true)"
+  grep -qx '\./\.env\|\.env' <<<"$lista" || falha "O backup criado nao abriu direito. Nao enviei nada."
+  grep -q '^\(\./\)\?data/' <<<"$lista" || falha "O backup criado nao tem a pasta data. Nao enviei nada."
   rm -rf "$WORK"; WORK=""
   ARQ="$saida"
 }
@@ -149,6 +153,16 @@ cmd_testar_restauracao() {
   ok "Restauracao de teste OK: .env presente e $n arquivos em data. Nada foi alterado no conector (extraido em pasta temporaria, ja apagada)."
 }
 
+cmd_imagens() { # copia as fotos (pasta img) para o Drive; so envia o que e novo
+  remoto_ok || falha "Google Drive ainda nao esta configurado (remoto '$REMOTE')."
+  achar_dados
+  [ -d "$DADOS/img" ] || falha "Nao achei a pasta de fotos em $DADOS/img"
+  info "Enviando as fotos ao Drive (so as novas; a primeira vez demora)..."
+  rclone copy "$DADOS/img" "${REMOTE}:${PASTA}/imagens" --transfers 4 --stats-one-line --stats 30s
+  local n; n="$(find "$DADOS/img" -type f | wc -l)"
+  ok "Fotos copiadas para o Drive: $n arquivos locais em ${PASTA}/imagens"
+}
+
 cmd_estado() {
   printf 'Pasta do conector : %s\n' "$([ -d "$APP" ] && echo ok || echo AUSENTE)"
   printf 'Chave             : %s\n' "$([ -s "$CHAVE" ] && echo presente || echo AUSENTE)"
@@ -162,6 +176,7 @@ case "$MODO" in
   instalar)            cmd_instalar ;;
   agora)               cmd_agora ;;
   testar-restauracao)  cmd_testar_restauracao ;;
+  imagens)             cmd_imagens ;;
   estado)              cmd_estado ;;
   *) sed -n '2,12p' "$0" ;;
 esac
