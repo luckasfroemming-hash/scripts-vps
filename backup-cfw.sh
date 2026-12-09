@@ -12,6 +12,7 @@
 set -Eeuo pipefail
 
 APP="${APP:-/docker/mcp-cfw}"
+DADOS="${DADOS:-}"   # pasta dos dados; se vazio, o script descobre (pasta data ou volume do Docker)
 LOCAL="${LOCAL:-/root/backups-cfw}"
 CHAVE="${CHAVE:-/root/.backup-cfw.chave}"
 REMOTE="${REMOTE:-gdrive}"
@@ -74,19 +75,34 @@ cmd_instalar() {
   fi
 }
 
+# Descobre onde estao os dados do conector: $DADOS, $APP/data ou o volume do Docker montado em /app/data.
+achar_dados() {
+  if [ -z "$DADOS" ]; then
+    if [ -d "$APP/data" ]; then DADOS="$APP/data"
+    elif command -v docker >/dev/null 2>&1; then
+      DADOS="$(docker inspect mcp-cfw --format '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Source}}{{end}}{{end}}' 2>/dev/null || true)"
+    fi
+  fi
+  [ -n "$DADOS" ] && [ -d "$DADOS" ] || falha "Nao achei a pasta de dados do conector (tentei $APP/data e o volume do Docker). Rode: DADOS=/caminho bash $SELF agora"
+  DADOS="${DADOS%/}"
+}
+
 ARQ=""
 montar_pacote() { # define ARQ com o caminho do arquivo .gpg criado
   [ -f "$APP/.env" ] || falha "Nao achei $APP/.env"
-  [ -d "$APP/data" ] || falha "Nao achei $APP/data"
+  achar_dados
   [ -s "$CHAVE" ] || falha "Sem chave de criptografia. Rode: bash $SELF instalar"
   local stamp arqs=() f
   stamp="$(date +%Y-%m-%d_%H%M)"
   WORK="$(mktemp -d)"
-  arqs=(.env data)
+  arqs=(.env)
   for f in "$APP"/docker-compose*.yml "$APP"/docker-compose*.yaml; do
     [ -f "$f" ] && arqs+=("$(basename "$f")")
   done
-  tar -czf "$WORK/cfw.tar.gz" -C "$APP" "${arqs[@]}"
+  # os dados entram no pacote sempre com o nome "data", venham de onde vierem
+  tar -czf "$WORK/cfw.tar.gz" -C "$APP" "${arqs[@]}" \
+      --transform "s,^$(basename "$DADOS"),data," \
+      -C "$(dirname "$DADOS")" "$(basename "$DADOS")"
   mkdir -p "$LOCAL"; chmod 700 "$LOCAL"
   local saida="$LOCAL/cfw-$stamp.tar.gz.gpg"
   gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-file "$CHAVE" \
